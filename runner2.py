@@ -3,37 +3,18 @@ import os
 import numpy as np
 from astropy.io import fits
 from astropy.table import Table
+from scipy.spatial.transform import Rotation as R
 
 from handler import *
 
-def get_hod_seed_offset(icosmo, irlz, ihod, NRLZS_PER_COSMO=1, NHOD_PER_COSMO=10):
-    offset = icosmo * NRLZS_PER_COSMO * NHOD_PER_COSMO + irlz * NHOD_PER_COSMO + ihod
-    return offset
-
-def get_pool_seed_offset(icosmo):
-    return icosmo
-
-def get_shape_seed(icosmo, irlz, NRLZS, NTOMO):
-    ''' Reconstruct a per-catalog real seed from an initial seed. '''
-    offset = icosmo * NRLZS * NTOMO + irlz * NTOMO
-    return offset
-
 class BaseRunner:
-    # def __init__(
-    #         self, config=None, sim_fmt=None, halo_fmt=None,
-    #         shear_sim_fmt=None, lb_z_file=None,
-    #         fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
-    #         fore_survey_labels_dict=None, back_mask_fnames_dict=None,
-    #         back_nofz_fnames_dict=None, back_survey_labels_dict=None,
-    #         back_ngals_dict=None, tomo_labels_dict=None,
-    #         redshift_src_list=None, gal_ofmt=None, void_ofmt=None,
-    #         shear_ofmt=None, runner_type=None):
     def __init__(
             self, 
             config=None,  # pipeline configure file
             ### used by generating foregrounds
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
             fore_survey_labels_dict=None, 
+            external_map=None,
             ### used by generating backgrounds
             back_mask_fnames_dict=None, back_nofz_fnames_dict=None, 
             back_survey_labels_dict=None, back_ngals_dict=None, 
@@ -45,6 +26,7 @@ class BaseRunner:
         self.fore_mask_fnames_dict = fore_mask_fnames_dict
         self.fore_nofz_fnames_dict = fore_nofz_fnames_dict
         self.fore_survey_labels_dict = fore_survey_labels_dict
+        self.external_map = external_map
         self.back_mask_fnames_dict = back_mask_fnames_dict
         self.back_nofz_fnames_dict = back_nofz_fnames_dict
         self.back_survey_labels_dict = back_survey_labels_dict
@@ -68,12 +50,13 @@ class BaseRunner:
     def build_gal_runner(
             cls, config=None,
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
-            fore_survey_labels_dict=None):
+            fore_survey_labels_dict=None, external_map=None):
         return cls(
             config=config,
             fore_mask_fnames_dict=fore_mask_fnames_dict,
             fore_nofz_fnames_dict=fore_nofz_fnames_dict,
             fore_survey_labels_dict=fore_survey_labels_dict,
+            external_map=external_map,
             runner_type="gal",
         )
 
@@ -81,12 +64,13 @@ class BaseRunner:
     def build_void_runner(
             cls, config=None,
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
-            fore_survey_labels_dict=None):
+            fore_survey_labels_dict=None, external_map=None):
         return cls(
             config=config,
             fore_mask_fnames_dict=fore_mask_fnames_dict,
             fore_nofz_fnames_dict=fore_nofz_fnames_dict,
             fore_survey_labels_dict=fore_survey_labels_dict,
+            external_map=external_map,
             runner_type="void",
         )
 
@@ -105,11 +89,56 @@ class BaseRunner:
             tomo_labels_dict=tomo_labels_dict,
             runner_type="shape",
         )
+    
+    @classmethod
+    def build_gal_shape_runner(
+            cls, config=None,
+            fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
+            fore_survey_labels_dict=None, external_map=None,
+            back_mask_fnames_dict=None, back_nofz_fnames_dict=None,
+            back_survey_labels_dict=None, back_ngals_dict=None,
+            tomo_labels_dict=None):
+        return cls(
+            config=config,
+            fore_mask_fnames_dict=fore_mask_fnames_dict,
+            fore_nofz_fnames_dict=fore_nofz_fnames_dict,
+            fore_survey_labels_dict=fore_survey_labels_dict,
+            external_map=external_map,
+            back_mask_fnames_dict=back_mask_fnames_dict,
+            back_nofz_fnames_dict=back_nofz_fnames_dict,
+            back_survey_labels_dict=back_survey_labels_dict,
+            back_ngals_dict=back_ngals_dict,
+            tomo_labels_dict=tomo_labels_dict,
+            runner_type=["gal", "void", "shape"],
+        )
+
+    @classmethod
+    def build_gal_void_shape_runner(
+            cls, config=None,
+            fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
+            fore_survey_labels_dict=None, external_map=None,
+            back_mask_fnames_dict=None, back_nofz_fnames_dict=None,
+            back_survey_labels_dict=None, back_ngals_dict=None,
+            tomo_labels_dict=None):
+        return cls(
+            config=config,
+            fore_mask_fnames_dict=fore_mask_fnames_dict,
+            fore_nofz_fnames_dict=fore_nofz_fnames_dict,
+            fore_survey_labels_dict=fore_survey_labels_dict,
+            external_map=external_map,
+            back_mask_fnames_dict=back_mask_fnames_dict,
+            back_nofz_fnames_dict=back_nofz_fnames_dict,
+            back_survey_labels_dict=back_survey_labels_dict,
+            back_ngals_dict=back_ngals_dict,
+            tomo_labels_dict=tomo_labels_dict,
+            runner_type=["gal", "void", "shape"],
+        )
 
     def _initialize_hod_components(self):
         if self.hod_populator is not None:
             return
         self.hod_populator = HODPopulator(config=self.config)
+        self.hod_params_alive = None
 
     def _initialize_survey_generator(self):
         if self.survey_generator is not None:
@@ -135,20 +164,44 @@ class BaseRunner:
         )
 
     def _initialize_runner(self, runner_type):
-        if runner_type == "hod":
-            self._initialize_hod_components()
-            return
-        if runner_type == "gal":
-            self._initialize_hod_components()
-            self._initialize_survey_generator()
-            return
-        if runner_type == "void":
-            self._initialize_survey_generator()
-            self._initialize_void_finder()
-            return
-        if runner_type == "shape":
-            self._initialize_shear_assigner()
-            return
+        if not isinstance(runner_type, list):
+            runner_type = [runner_type]
+
+        for itype in runner_type:
+            if itype == "hod":
+                self._initialize_hod_components()
+                
+            if itype == "gal":
+                self._initialize_hod_components()
+                self._initialize_survey_generator()
+                self.rot_angle_lists = None
+                
+            if itype == "void":
+                self._initialize_survey_generator()
+                self._initialize_void_finder()
+                self.rot_angle_list = None
+                
+            if itype == "shape":
+                self._initialize_shear_assigner()
+                self.rot_angle_lists = None
+            
+        return
+    
+    def _get_hod_seed_offset(self, icosmo, irlz, ihod):
+        NRLZS_PER_COSMO=self.config.nrlzs_per_cosmo
+        NHOD_PER_COSMO=self.config.nhod_per_cosmo
+        offset = icosmo * NRLZS_PER_COSMO * NHOD_PER_COSMO + irlz * NHOD_PER_COSMO + ihod
+        return offset
+
+    def _get_pool_seed_offset(self, icosmo):
+        return icosmo
+
+    def _get_shape_seed(self, icosmo, irlz):
+        ''' Reconstruct a per-catalog real seed from an initial seed. '''
+        NRLZS = self.config.nrlzs_noise
+        NTOMO = len(self.tomo_labels_dict)
+        offset = icosmo * NRLZS * NTOMO + irlz * NTOMO
+        return offset
     
     def _make_hod_param_dict(self, hod_param:np.ndarray):
         model_param_names = self.config.model_params_names
@@ -217,46 +270,11 @@ class BaseRunner:
 
         return nofz_info
     
-    # def _prepare_back_masks(self, back_mask_fnames_dict:dict):
-    #     masks = {}
-
-    #     print("Load background mask files.", flush=True)
-
-    #     for isurvey_name, mask_fname in back_mask_fnames_dict.items():
-    #         match isurvey_name:
-    #             case "KiDS1000-North":
-    #                 mask = loadFitsMaps(mask_fname)
-    #                 mask = mask[0]
-
-    #                 # ### FIXME: For test, KiDS-North mask was downloaded from kids-sbi repository
-    #                 # ### https://github.com/mwiet/kids_sbi . However, I cannot read the binary type
-    #                 # ### file, which may consider some effects depending on position. So I just read
-    #                 # ### the mask as a float64 array and convert it to boolean
-    #                 mask = np.where(mask > 0, 1, 0)
-    #             case "KiDS1000-South":
-    #                 mask = loadFitsMaps(mask_fname)
-    #                 mask = mask[0]
-
-    #                 # ### FIXME: For test, KiDS-North mask was downloaded from kids-sbi repository
-    #                 # ### https://github.com/mwiet/kids_sbi . However, I cannot read the binary type
-    #                 # ### file, which may consider some effects depending on position. So I just read
-    #                 # ### the mask as a float64 array and convert it to boolean
-    #                 mask = np.where(mask > 0, 1, 0)
-    #             case "FullSky":
-    #                 nside = 1024
-    #                 mask = np.ones(12*nside*nside)
-
-    #             case "boss_cmass_ngc":
-    #                 mask = pymangle.Mangle(mask_fname)
-
-    #         masks[isurvey_name] = mask
-        
-    #     return masks
-    
     def _prepare_back_masks(self, mask_fnames):
         masks = {}
         for survey_name, mask_fname in mask_fnames.items():
-            if survey_name in {"KiDS1000-North", "KiDS1000-South"}:
+            # if survey_name in {"KiDS1000-North", "KiDS1000-South"}:
+            if survey_name.lower() in {"kids1000_north", "kids1000_south"}:
                 # ### FIXME: For test, KiDS-North mask was downloaded from kids-sbi repository
                 # ### https://github.com/mwiet/kids_sbi . However, I cannot read the binary type
                 # ### file, which may consider some effects depending on position. So I just read
@@ -264,11 +282,11 @@ class BaseRunner:
                 with fits.open(mask_fname) as hdus:
                     mask = np.array(hdus[1].data["VALUE"]).flatten()
                 mask = np.where(mask > 0, 1, 0)
-            elif survey_name in {
+            elif survey_name.lower() in {
                     "boss_cmass_ngc", "boss_lowz_ngc",
                     "boss_lowze2_ngc", "boss_lowze3_ngc"}:
                 mask = pymangle.Mangle(mask_fname)
-            elif survey_name == "FullSky":
+            elif survey_name.lower() == "fullsky":
                 nside = 1024
                 mask = np.ones(12*nside*nside)
             else:
@@ -309,7 +327,7 @@ class BaseRunner:
             nofzs[tomo_name] = make_nofz(tmp[:,0], tmp[:,1])
 
         return nofzs
-
+    
     def _pick_gen_mock_func(self, survey_name):
         match survey_name:
             case "boss_lowz_ngc":
@@ -342,22 +360,64 @@ class BaseRunner:
         array_tb.write(fname, overwrite=True)
         return
     
+    def _read_fits_multi_array(self, fname, key=None, idx=0):
+        if key == None:
+            key = "TABLE"
+        
+        hdu = fits.open(fname)
+        return hdu[f"{key}{idx}"].data
+    
+    def _save_fits_multi_array(self, fname, array_list, key=None):
+        if key == None:
+            key = "TABLE"
+        hdus = [fits.PrimaryHDU()]
+        assert isinstance(array_list, list)
+        for i, arr in enumerate(array_list):
+            hdus.append(fits.BinTableHDU(data=arr, name=f"{key}{i}"))
+
+        fits.HDUList(hdus).writeto(fname, overwrite=True)
+        return
+    
+    def _read_json(self, fname):
+        with open(fname, "r") as f:
+            content = json.load(f)
+        return content
+
+    def _save_json(self, fname, content):
+        with open(fname, "w+") as f:
+            json.dump(content, f)
+        return
+    
+    def _read_ascii(self, fname):
+        content = np.loadtxt(fname)
+        return content
+
+    def _write_ascii(self, fname, content):
+        np.savetxt(fname, content)
+        return
+    
     # >>> =============     APIs needs to be specifid     ============= <<<
     
     
-    def get_cosmo_fname(self, icosmo, **kwargs):
+    def get_cosmo_fname(self, icosmo, irlz, **kwargs):
         pass
     
-    def get_halo_fname(self, icosmo, **kwargs):
+    def get_halo_fname(self, icosmo, irlz, **kwargs):
         pass
 
-    def get_cosmo_instance(self, icosmo, **kwargs):
+    def get_cosmo_instance(self, icosmo, irlz, **kwargs):
         pass
 
-    def load_hod_halocat(self, icosmo, **kwargs):
+    def get_hod_params(self, icosmo, ihod, **kwargs):
         pass
 
-    def load_shear_maps(self, icosmo, **kwargs):
+    def get_rot_angles(self, irot, **kwargs):
+        pass
+
+    def load_hod_halocat(self, icosmo, irlz, **kwargs):
+        pass
+
+    def load_shear_maps(self, icosmo, irlz, **kwargs):
         pass
 
     # >>> ============================================================== <<<
@@ -373,7 +433,8 @@ class BaseRunner:
         
         return hod_params_alive
 
-    def gen_mock_gal(self, cosmo:ccl.Cosmology, hod_halocat, indx, ihod_param:np.ndarray, return_box=False):
+    def gen_mock_gal(self, cosmo:ccl.Cosmology, hod_halocat, indx, ihod_param:np.ndarray, 
+                     irot_ang=None, return_box=False, mask_tbm=None):
         ''' Generate mock catalog pipeline '''
         # >>> =========   1. Input a hod_halocat   =========== <<<
         
@@ -405,6 +466,10 @@ class BaseRunner:
                 'host_halo_mvir': host_halo_mvir,
             },
         )
+
+        if irot_ang is not None:
+            galcone_fullsky = self.survey_generator.rotate_catalog(galcone_fullsky, rot_degrees=irot_ang, inv=True)
+
         galcone_survey = []
         for isurvey_name, isurvey_label in self.fore_survey_labels_dict.items():
 
@@ -416,17 +481,76 @@ class BaseRunner:
 
         galcone_survey = np.concatenate(galcone_survey)
 
+        if mask_tbm is not None:
+            galcone_survey = self.survey_generator.match_external_healpix(galcone_survey, external_map=mask_tbm)
+        
         if return_box:
             return np.c_[gal_pos, gal_vel, gal_type, host_halo_mvir], galcone_survey
 
         return galcone_survey
 
-    def gen_mock_void(self, cosmo:ccl.Cosmology, galcone_survey, dive_input, dive_output):
+    def gen_mock_gal_allrots(self, cosmo:ccl.Cosmology, hod_halocat, indx, ihod_param:np.ndarray, rot_ang_list=None, mask_tbm=None):
+        ''' Generate mock catalog pipeline '''
+        # >>> =========   1. Populate galaxies via HOD   =========== <<<
+        OmegaM = cosmo.omega_x(a=1.0, species='matter')
+        ihod_param_dict = self._make_hod_param_dict(ihod_param)
+        # indx = self._get_hod_seed_offset(icosmo, irlz, ihod)
+        dict_of_gsamples = self.hod_populator.populate_galaxies(hod_halocat, ihod_param_dict, indx=indx, OmegaM=OmegaM)
+        gsample_arr = self._gsample_dict_to_array(dict_of_gsamples)
+        gal_pos, gal_vel, gal_type, host_halo_mvir = (
+            self.hod_populator.get_galaxy_features(
+                gsample_arr,
+                features=[
+                    "pos",
+                    "vel",
+                    "gal_type",
+                    "host_halo_mvir",
+                ],
+            )
+        )
+
+        # >>> =========   2. Box to lightcone and apply survey geometry & n(z)   =========== <<<
+        galcone_fullsky = self.survey_generator.box_to_lightcone(
+            cosmo,
+            gal_pos=gal_pos,
+            gal_adj_props={
+                'gal_vel': gal_vel,
+                'gal_type': gal_type,
+                'host_halo_mvir': host_halo_mvir,
+            },
+        )
+
+        # >>> =========          3. Loop for all the rotational angles            =========== <<<
+        
+        galcone_survey_tot = []
+        for irot, irot_ang in enumerate(rot_ang_list):
+
+            print("Processing rot{}".format(irot), flush=True)
+
+            galcone_fullsky_rot = self.survey_generator.rotate_catalog(galcone_fullsky, rot_degrees=irot_ang, inv=True)
+
+            galcone_survey = []
+            for isurvey_name, isurvey_label in self.fore_survey_labels_dict.items():
+
+                print(f"\nMaking {isurvey_name}-like galaxy mock")
+
+                gen_func = self._pick_gen_mock_func(isurvey_name)
+                galcone_curr = gen_func(galcone_fullsky_rot, isurvey_name, isurvey_label)
+                galcone_survey.append(galcone_curr)
+
+            galcone_survey = np.concatenate(galcone_survey)
+
+            if mask_tbm is not None:
+                galcone_survey = self.survey_generator.match_external_healpix(galcone_survey, external_map=mask_tbm)
+            
+            galcone_survey_tot.append(galcone_survey)
+
+        return galcone_survey_tot
+
+    def gen_mock_void(self, cosmo:ccl.Cosmology, galcone_survey, dive_input, dive_output, mask_tbm=None):
         ''' Generate mock void pipeline '''
 
-        # >>> =========   1. Input a galaxy lightcone   =========== <<<
-        
-        # >>> =========   2. Find void and apply geometry   =========== <<<
+        # >>> =========   1. Find void and apply geometry   =========== <<<
         voidcone_survey = []
         for isurvey_name, isurvey_label in self.fore_survey_labels_dict.items():
             select = (galcone_survey['survey'] == isurvey_label)
@@ -450,6 +574,9 @@ class BaseRunner:
             voidcone_survey.append(voidcone_curr)
 
         voidcone_survey = np.concatenate(voidcone_survey)
+
+        if mask_tbm is not None:
+            voidcone_survey = self.survey_generator.match_external_healpix(voidcone_survey, external_map=mask_tbm)
 
         return voidcone_survey
     
@@ -481,7 +608,7 @@ class BaseRunner:
 
         return voidcone_survey_bs_subsamples
     
-    def gen_mock_shape(self, shear_maps_curr, seed_Phz_off, seed_SN_off):
+    def gen_mock_shape(self, shear_maps_curr, seed_Phz_off, seed_SN_off, irot_ang=None):
         ''' Generate mock shape catalog pipeline '''
         # >>> =========   1. Input shear maps   =========== <<<
         
@@ -505,16 +632,23 @@ class BaseRunner:
 
                 seed_Phz = seed_Phz_off + itomo
                 seed_SN  = seed_SN_off  + itomo
+
                 ### Generate positions
                 shapecone_curr = self.shear_assigner.gen_gal_positions(ngal=self.back_ngals_dict[itomo_name], tomo_label=itomo_label,
                                                                        survey_name=isurvey_name, survey_label=isurvey_label, seed_Phz=seed_Phz)
                 ### Apply redshift cut
                 zcut = (shapecone_curr['z_true'] <= shear_zmax)
                 shapecone_curr = shapecone_curr[zcut]
+                if irot_ang is not None:
+                    ### Apply rotation
+                    shapecone_curr = self.shear_assigner.rotate_catalog(shapecone_curr, rot_degrees=irot_ang, inv=False)
                 ### Assign shear
                 shapecone_curr = self.shear_assigner.assign_shear(shapecone_curr, shear_maps_curr, seed_SN=seed_SN)
                 ### FIXME: Support assigning weights by weight map in the future
                 shapecone_curr = self.shear_assigner.assign_weights(shapecone_curr, weight_type='unity')
+                if irot_ang is not None:
+                    ### Apply inverse rotation so that the outputs lies in the same regions as original one
+                    shapecone_curr = self.shear_assigner.rotate_catalog(shapecone_curr, rot_degrees=irot_ang, inv=True)
 
                 print(f"Tomo {itomo_label}: {len(shapecone_curr)}", flush=True)
 
@@ -522,12 +656,6 @@ class BaseRunner:
 
         shapecone_survey = np.concatenate(shapecone_survey)
 
-        # >>> =========   3. (Optional) Save to file   =========== <<<
-        # if save:
-        #     shapecone_survey_tb = Table(shapecone_survey)
-        #     shapecone_survey_tb.write(self.shear_ofmt.format(icosmo))
-        #     del shapecone_survey_tb
-        
         return shapecone_survey
 
     # >>> ============================================================== <<<    
@@ -537,48 +665,117 @@ class BaseRunner:
     def pipe_run_hod_sampling(self, icosmo, irlz):
         cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
         hod_halocat = self.load_hod_halocat(icosmo, irlz, cosmo=cosmo, ofmt='hod')
-        pool_seed_offset = get_pool_seed_offset(icosmo)
+        pool_seed_offset = self._get_pool_seed_offset(icosmo)
 
-        hod_params_alive = self.sample_hod_params(hod_halocat, seed_offset=pool_seed_offset)
+        self.hod_params_alive = self.sample_hod_params(hod_halocat, seed_offset=pool_seed_offset)
 
-        return hod_params_alive
+        self._save_json(self.CH_param_fname, self.hod_params_alive)
+
+        return self.hod_params_alive
     
-    def pipe_run_gen_mock_galaxy(self, icosmo, irlz, ihod, ihod_param):
+    def pipe_run_gen_mock_galaxy(self, icosmo, irlz, ihod, irot=None):
+
         cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
         hod_halocat = self.load_hod_halocat(icosmo, irlz, cosmo=cosmo, ofmt='hod')
-        indx = get_hod_seed_offset(icosmo, irlz, ihod, NRLZS_PER_COSMO=self.config.nrlzs_per_cosmo, NHOD_PER_COSMO=self.config.nhod_per_cosmo)
+        indx = self._get_hod_seed_offset(icosmo, irlz, ihod)
+        ihod_param = self.get_hod_params(icosmo, ihod)
 
-        galcone = self.gen_mock_gal(cosmo, hod_halocat, indx, ihod_param, return_box=False)
+        if irot is not None:
+            irot_ang = self.get_rot_angles(irot)
+            
+        else:
+            irot_ang = None
 
-        self._save_fits(self.gfmt.format(icosmo, irlz, ihod), galcone)
+        galcone = self.gen_mock_gal(cosmo, hod_halocat, indx, ihod_param, irot_ang=irot_ang, return_box=False)
+
+        self._save_fits(self.gfmt.format(icosmo, irlz, ihod, irot), galcone)
+
+    def pipe_run_gen_mock_galaxy_allrots(self, icosmo, irlz, ihod):
+
+        cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
+        hod_halocat = self.load_hod_halocat(icosmo, irlz, cosmo=cosmo, ofmt='hod')
+        indx = self._get_hod_seed_offset(icosmo, irlz, ihod)
+        ihod_param = self.get_hod_params(icosmo, ihod)
+
+        rot_angle_lists = self._read_ascii(self.rot_angle_fname)
+
+        galcone = self.gen_mock_gal_allrots(cosmo, hod_halocat, indx, ihod_param, rot_ang_list=rot_angle_lists, mask_tbm=self.external_map)
+
+        self._save_fits_multi_array(self.gfmt.format(icosmo, irlz, ihod), galcone, key='ROT')
+
+        # for irot, igalcone in enumerate(galcone):
+        #     self._save_fits(self.gfmt.format(icosmo, irlz, ihod, irot), igalcone)
     
-    def pipe_run_gen_mock_void(self, icosmo, irlz, ihod, rank=0):
-        gfname = self.gfmt.format(icosmo, irlz, ihod)
-        vfname = self.vfmt.format(icosmo, irlz, ihod)
+    def pipe_run_gen_mock_void(self, icosmo, irlz, ihod, irot=None, rank=0):
+        if irot is not None:
+            gfname = self.gfmt.format(icosmo, irlz, ihod, irot)
+            vfname = self.vfmt.format(icosmo, irlz, ihod, irot)
+        else:
+            gfname = self.gfmt.format(icosmo, irlz, ihod)
+            vfname = self.vfmt.format(icosmo, irlz, ihod)
 
         cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
         galcone = self._read_fits(gfname)
         
         voidcone = self.gen_mock_void(cosmo, galcone, 
                                       self.dive_input_fmt.format(rank),
-                                      self.dive_output_fmt.format(rank))
+                                      self.dive_output_fmt.format(rank),
+                                      mask_tbm=self.external_map)
         
         self._save_fits(vfname, voidcone)
+
+    def pipe_run_gen_mock_void_allrots(self, icosmo, irlz, ihod, rank=0):
+        gfname = self.gfmt.format(icosmo, irlz, ihod)
+        vfname = self.vfmt.format(icosmo, irlz, ihod)
+
+        cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
+        rot_angle_lists = self._read_ascii(self.rot_angle_fname)
+
+        voidcone_tot = []
+        for irot in range(len(rot_angle_lists)):
+            galcone = self._read_fits_multi_array(gfname, key="ROT", idx=irot)
+            voidcone = self.gen_mock_void(cosmo, galcone, 
+                                        self.dive_input_fmt.format(rank),
+                                        self.dive_output_fmt.format(rank),
+                                        mask_tbm=self.external_map)
+            voidcone_tot.append(voidcone)
+        
+        self._save_fits_multi_array(vfname, voidcone_tot, key="ROT")
 
     def pipe_run_gen_mock_void_bs(self):
         raise NotImplementedError
     
-    def pipe_run_gen_mock_shape(self, icosmo, irlz):
-        ntomo = len(self.tomo_labels_dict)
-        seed_off = get_shape_seed(icosmo, irlz, self.config.nrlzs_noise, ntomo)
+    def pipe_run_gen_mock_shape(self, icosmo, irlz, irot=None):
+        seed_off = self._get_shape_seed(icosmo, irlz)
         seed_Phz_off = seed_off + self.config.seed_Phz_ini
         seed_SN_off  = seed_off + self.config.seed_SN_ini
 
         shear_maps_curr = self.load_shear_maps(icosmo, irlz)
 
-        shapecone = self.gen_mock_shape(shear_maps_curr, seed_Phz_off, seed_SN_off)
+        if irot is not None:
+            irot_ang = self.get_rot_angles(irot)
+        else:
+            irot_ang = None
 
-        self._save_fits(self.spfmt.format(icosmo, irlz), shapecone)
+        shapecone = self.gen_mock_shape(shear_maps_curr, seed_Phz_off, seed_SN_off, irot_ang)
+
+        self._save_fits(self.spfmt.format(icosmo, irlz, irot), shapecone)
+
+    def pipe_run_gen_mock_shape_allrots(self, icosmo, irlz):
+        seed_off = self._get_shape_seed(icosmo, irlz)
+        seed_Phz_off = seed_off + self.config.seed_Phz_ini
+        seed_SN_off  = seed_off + self.config.seed_SN_ini
+
+        shear_maps_curr = self.load_shear_maps(icosmo, irlz)
+
+        rot_angle_lists = self._read_ascii(self.rot_angle_fname)
+
+        shapecone_tot = []
+        for irot_ang in rot_angle_lists:
+            shapecone = self.gen_mock_shape(shear_maps_curr, seed_Phz_off, seed_SN_off, irot_ang)
+            shapecone_tot.append(shapecone)
+
+        self._save_fits_multi_array(self.spfmt.format(icosmo, irlz), shapecone_tot, key="ROT")
     
     # >>> ============================================================== <<<
 
@@ -586,6 +783,8 @@ class CosmoGridRunner(BaseRunner):
 
     def set_file_fmts(self, 
                       sim_fmt=None, halo_fmt=None, lb_z_file=None,
+                      CH_param_fname=None,
+                      rot_angle_fname=None,
                       gfmt=None, vfmt=None,
                       dive_input_fmt='tmp_input_rank{}.tmp',
                       dive_output_fmt='tmp_output_rank{}.tmp',
@@ -596,6 +795,8 @@ class CosmoGridRunner(BaseRunner):
         self.sim_fmt = sim_fmt
         self.halo_fmt = halo_fmt
         self.lb_z_file = lb_z_file
+        self.CH_param_fname = CH_param_fname # cosmology-hod parameters file
+        self.rot_angle_fname = rot_angle_fname
         self.gfmt = gfmt
         self.vfmt = vfmt
         self.dive_input_fmt = dive_input_fmt
@@ -631,6 +832,24 @@ class CosmoGridRunner(BaseRunner):
 
         return outputs
 
+    def get_hod_params(self, icosmo, ihod):
+        if self.hod_params_alive is not None:
+            pass
+        else:
+            self.hod_params_alive = self._read_json(self.CH_param_fname)
+        
+        return self.hod_params_alive[f'cosmo_{icosmo:06d}'][f'HOD{ihod}']
+    
+    def get_rot_angles(self, irot):
+        if self.rot_angle_lists is not None:
+            pass
+        else:
+            self.rot_angle_lists = self._read_ascii(self.rot_angle_fname)
+
+        self.rot_angle_lists = np.atleast_2d(self.rot_angle_lists)
+
+        return self.rot_angle_lists[irot]
+
     def get_redshift_label(self, redshift, lb_z_file):
         label_z_table = np.loadtxt(lb_z_file) # col0: label; col1: redshift
         zdiff = np.abs(label_z_table[:,1] - redshift)
@@ -651,7 +870,6 @@ class CosmoGridRunner(BaseRunner):
             self.sim_fmt.format(icosmo, irlz),
             self.halo_fmt.format(redshift_label),
         )
-
 
     def load_hod_halocat(self, icosmo, irlz, ofmt='hod', cosmo=None, clean=False):
         '''
@@ -716,20 +934,22 @@ class FastPMRunner(BaseRunner):
 
     def set_file_fmts(self, 
                       cosmo_file=None, halo_fmt=None,
+                      CH_param_fname=None,
+                      rot_angle_fname=None,
                       gfmt=None, vfmt=None,
                       dive_input_fmt='tmp_input_rank{}.tmp',
                       dive_output_fmt='tmp_output_rank{}.tmp',
-                      redshift_src_list=None,
                       smfmt=None, # shear maps format
                       spfmt=None  # shape cats format
                       ):
         self.cosmo_file = cosmo_file
         self.halo_fmt = halo_fmt
+        self.CH_param_fname = CH_param_fname # cosmology-hod parameters file
+        self.rot_angle_fname = rot_angle_fname
         self.gfmt = gfmt
         self.vfmt = vfmt
         self.dive_input_fmt = dive_input_fmt
         self.dive_output_fmt = dive_output_fmt
-        self.redshift_src_list = redshift_src_list
         self.smfmt = smfmt
         self.spfmt = spfmt
 
@@ -775,6 +995,24 @@ class FastPMRunner(BaseRunner):
                 m_nu=0.0,
             )
         raise NotImplementedError(f"Output type {otype} not implemented")
+    
+    def get_hod_params(self, icosmo, ihod):
+        if self.hod_params_alive is not None:
+            pass
+        else:
+            self.hod_params_alive = self._read_json(self.CH_param_fname)
+        
+        return self.hod_params_alive[f'cosmo_{icosmo:06d}'][f'HOD{ihod}']
+    
+    def get_rot_angles(self, irot):
+        if self.rot_angle_lists is not None:
+            pass
+        else:
+            self.rot_angle_lists = self._read_ascii(self.rot_angle_fname)
+
+        self.rot_angle_lists = np.atleast_2d(self.rot_angle_lists)
+
+        return self.rot_angle_lists[irot]
 
     def get_halo_fname(self, icosmo: int, redshift) -> str:
         scale_factor = 1./(1+redshift)
@@ -852,384 +1090,5 @@ class FastPMRunner(BaseRunner):
                 shear_map_dict[f"shell{ishell}"]['gamma2'] = gamma2s[ishell]
 
         return shear_map_dict
-
-# class AbacusRunner:
-#     '''
-#     Runner that generates shape (background source) catalogs from Abacus
-#     raytracing shear maps. Only the shape pipeline is supported: no
-#     galaxy/HOD or void generation is available.
-
-#     Abacus shear products are stored in ``/data2/suchen/Abacus/shear_maps``
-#     as pairs of FITS binary tables (``gamma1_rt_z{z:.2f}.fits`` /
-#     ``gamma2_rt_z{z:.2f}.fits``). Each file contains one full-sky map
-#     flattened into 196608 rows x 1024 float32 pixels, i.e. a HEALPix map
-#     with RING ordering at NSIDE=4096 in celestial coordinates.
-
-#     Parameters
-#     ----------
-#     config: PipeConfig
-#         Pipeline configuration (shape noise ``sigma_e`` / ``seed_SN``,
-#         photo-z error ``sigma_phz`` / ``seed_Phz``, ...).
-#     shear_map_fmt: str
-#         Format string of the Abacus shear maps with two placeholders: the
-#         gamma component index (1 or 2) and the source redshift, e.g.
-#         ``"/data2/suchen/Abacus/shear_maps/gamma{:d}_rt_z{:.2f}.fits"``.
-#     redshift_src_list: list
-#         Source-plane redshifts (shell centers) of the maps to load, in
-#         ascending order. Each shell costs ~1.6 GB (gamma1 + gamma2 at
-#         NSIDE=4096), so only request the shells that the source n(z)
-#         actually covers.
-#     back_mask_fnames_dict, back_nofz_fnames_dict, back_survey_labels_dict,
-#     back_ngals_dict, tomo_labels_dict: dict
-#         Background survey configuration (same as ``CosmoGridRunner``).
-#     shear_ofmt: str
-#         Output file path of the shape catalog (used as-is, no formatting).
-#     '''
-
-#     def __init__(
-#             self, config=None, shear_map_fmt=None,
-#             back_mask_fnames_dict=None, back_nofz_fnames_dict=None,
-#             back_survey_labels_dict=None, back_ngals_dict=None,
-#             tomo_labels_dict=None, redshift_src_list=None, shear_ofmt=None,
-#             mass_map_fmt=None, z_to_mass_label=None,
-#             position_method="random", bias=1.0):
-#         self.config = config
-#         self.shear_map_fmt = shear_map_fmt
-#         self.back_mask_fnames_dict = back_mask_fnames_dict
-#         self.back_nofz_fnames_dict = back_nofz_fnames_dict
-#         self.back_survey_labels_dict = back_survey_labels_dict
-#         self.back_ngals_dict = back_ngals_dict
-#         self.tomo_labels_dict = tomo_labels_dict
-#         self.redshift_src_list = redshift_src_list
-#         self.shear_ofmt = shear_ofmt
-#         self.mass_map_fmt = mass_map_fmt
-#         self.z_to_mass_label = z_to_mass_label
-#         self.position_method = position_method
-#         self.bias = bias
-#         self.shear_assigner = None
-
-#         if position_method not in ("random", "density"):
-#             raise ValueError(
-#                 f"unsupported position_method: {position_method}"
-#             )
-#         self._validate_shape_parameters("build_shape_runner")
-#         self._initialize_shear_assigner()
-
-#     @classmethod
-#     def build_shape_runner(
-#             cls, config=None, shear_map_fmt=None,
-#             back_mask_fnames_dict=None, back_nofz_fnames_dict=None,
-#             back_survey_labels_dict=None, back_ngals_dict=None,
-#             tomo_labels_dict=None, redshift_src_list=None, shear_ofmt=None,
-#             mass_map_fmt=None, z_to_mass_label=None,
-#             position_method="random", bias=1.0):
-#         return cls(
-#             config=config,
-#             shear_map_fmt=shear_map_fmt,
-#             back_mask_fnames_dict=back_mask_fnames_dict,
-#             back_nofz_fnames_dict=back_nofz_fnames_dict,
-#             back_survey_labels_dict=back_survey_labels_dict,
-#             back_ngals_dict=back_ngals_dict,
-#             tomo_labels_dict=tomo_labels_dict,
-#             redshift_src_list=redshift_src_list,
-#             shear_ofmt=shear_ofmt,
-#             mass_map_fmt=mass_map_fmt,
-#             z_to_mass_label=z_to_mass_label,
-#             position_method=position_method,
-#             bias=bias,
-#         )
-
-#     def _validate_shape_parameters(self, context):
-#         _require_parameters(
-#             context,
-#             config=self.config,
-#             shear_map_fmt=self.shear_map_fmt,
-#             back_mask_fnames_dict=self.back_mask_fnames_dict,
-#             back_nofz_fnames_dict=self.back_nofz_fnames_dict,
-#             back_survey_labels_dict=self.back_survey_labels_dict,
-#             back_ngals_dict=self.back_ngals_dict,
-#             tomo_labels_dict=self.tomo_labels_dict,
-#             redshift_src_list=self.redshift_src_list,
-#         )
-#         if set(self.back_survey_labels_dict) != set(self.back_mask_fnames_dict):
-#             raise ValueError(
-#                 "background survey labels and mask keys must match"
-#             )
-#         if set(self.back_ngals_dict) != set(self.back_nofz_fnames_dict):
-#             raise ValueError(
-#                 "background number-density and n(z) keys must match"
-#             )
-#         if set(self.tomo_labels_dict) != set(self.back_nofz_fnames_dict):
-#             raise ValueError("tomographic labels and n(z) keys must match")
-#         for tomo_name, tomo_label in self.tomo_labels_dict.items():
-#             expected_name = f"tomo{tomo_label}"
-#             if tomo_name != expected_name:
-#                 raise ValueError(
-#                     f"tomographic key {tomo_name} must be {expected_name}"
-#                 )
-#         redshifts = np.asarray(self.redshift_src_list, dtype=float)
-#         if redshifts.size < 2:
-#             raise ValueError(
-#                 "redshift_src_list must contain at least two shells"
-#             )
-#         if np.any(redshifts[1:] <= redshifts[:-1]):
-#             raise ValueError("redshift_src_list must be strictly ascending")
-#         if self.position_method == "density":
-#             _require_parameters(
-#                 "build_shape_runner (method='density')",
-#                 mass_map_fmt=self.mass_map_fmt,
-#                 z_to_mass_label=self.z_to_mass_label,
-#             )
-
-#     def _load_mass_maps(self):
-#         '''
-#         Load Abacus mass maps (``shell_{:d}.fits``, ``SIGNAL`` column) and
-#         convert them to full-sky overdensity maps: delta = Sigma/<Sigma> - 1.
-#         '''
-#         print("Load Abacus mass maps", flush=True)
-
-#         labels = sorted(set(self.z_to_mass_label.values()))
-#         mass_maps = {}
-#         for label in labels:
-#             fname = self.mass_map_fmt.format(label)
-#             try:
-#                 hdus = fits.open(fname, memmap=True)
-#             except OSError as err:
-#                 raise ValueError(
-#                     f"{fname} is not a valid FITS file ({err}); "
-#                     "it may be corrupted or incompletely written"
-#                 ) from err
-#             with hdus:
-#                 if len(hdus) < 2 or not isinstance(
-#                         hdus[1], fits.BinTableHDU):
-#                     raise ValueError(
-#                         f"{fname} must contain a binary table extension"
-#                     )
-#                 header = hdus[1].header
-#                 if header.get("PIXTYPE", "").strip() != "HEALPIX":
-#                     raise ValueError(f"{fname} is not a HEALPix map")
-#                 if header.get("ORDERING", "").strip() != "RING":
-#                     raise ValueError(
-#                         f"{fname} uses {header.get('ORDERING')} "
-#                         "ordering; only RING is supported"
-#                     )
-#                 nside = int(header["NSIDE"])
-#                 signal = np.asarray(hdus[1].data["SIGNAL"]).ravel()
-#             npix = 12 * nside * nside
-#             if signal.size != npix:
-#                 raise ValueError(
-#                     f"{fname} has {signal.size} pixels, expected "
-#                     f"{npix} for NSIDE={nside}"
-#                 )
-#             mean = float(signal.mean(dtype=np.float64))
-#             if not np.isfinite(mean) or mean <= 0:
-#                 raise ValueError(
-#                     f"{fname} has non-finite or non-positive mean: {mean}"
-#                 )
-#             delta = signal.astype(np.float32) / np.float32(mean)
-#             delta -= np.float32(1.0)
-#             mass_maps[label] = delta
-
-#         return mass_maps
-
-#     def _initialize_shear_assigner(self):
-#         if self.shear_assigner is not None:
-#             return
-#         back_masks = self._prepare_back_masks(self.back_mask_fnames_dict)
-#         back_nofzs = self._prepare_back_nofzs(self.back_nofz_fnames_dict)
-#         mass_maps = None
-#         if self.mass_map_fmt is not None and self.z_to_mass_label is not None:
-#             mass_maps = self._load_mass_maps()
-#         self.shear_assigner = ShearAssigner(
-#             config=self.config, masks=back_masks, nofzs=back_nofzs,
-#             mass_maps=mass_maps, z_to_mass_label=self.z_to_mass_label,
-#         )
-
-#     def _prepare_back_masks(self, mask_fnames):
-#         masks = {}
-#         for survey_name, mask_fname in mask_fnames.items():
-#             if survey_name in {"KiDS1000-North", "KiDS1000-South"}:
-#                 mask = loadFitsMaps(mask_fname)
-#                 mask = mask[0]
-#                 mask = np.where(mask > 0, 1, 0)
-#             elif survey_name == "DES-Y3":
-#                 with fits.open(mask_fname, memmap=True) as hdus:
-#                     if len(hdus) < 2 or not isinstance(
-#                             hdus[1], fits.BinTableHDU):
-#                         raise ValueError(
-#                             f"{mask_fname} must contain a binary table"
-#                         )
-#                     header = hdus[1].header
-#                     if header.get("PIXTYPE", "").strip() != "HEALPIX":
-#                         raise ValueError(f"{mask_fname} is not a HEALPix map")
-#                     if header.get("COORDSYS", "").strip() != "C":
-#                         raise ValueError(
-#                             f"{mask_fname} must use celestial coordinates"
-#                         )
-#                     if "SCIENCE" not in hdus[1].columns.names:
-#                         raise ValueError(
-#                             f"{mask_fname} must contain a SCIENCE column"
-#                         )
-#                     ordering = header.get("ORDERING", "").strip()
-#                     mask = np.array(hdus[1].data["SCIENCE"]).reshape(-1)
-#                 if ordering == "NESTED":
-#                     mask = hp.reorder(mask, n2r=True)
-#                 elif ordering != "RING":
-#                     raise ValueError(
-#                         f"{mask_fname} uses unsupported {ordering} ordering"
-#                     )
-#                 mask = np.where(mask > 0, 1, 0).astype(np.uint8)
-#             elif survey_name == "FullSky":
-#                 nside = 1024
-#                 mask = np.ones(12 * nside * nside)
-#             elif survey_name == "boss_cmass_ngc":
-#                 mask = pymangle.Mangle(mask_fname)
-#             else:
-#                 raise ValueError(
-#                     f"Unsupported background survey mask: {survey_name}"
-#                 )
-#             masks[survey_name] = mask
-#         return masks
-
-#     def _prepare_back_nofzs(self, nofz_fnames):
-#         nofzs = {}
-#         for tomo_name, nofz_fname in nofz_fnames.items():
-#             with open(nofz_fname, "r") as stream:
-#                 first_row = stream.readline().split()
-#             skiprows = 1 if len(first_row) != 2 else 0
-#             tmp = np.loadtxt(nofz_fname, skiprows=skiprows, ndmin=2)
-#             if tmp.shape[1] != 2:
-#                 raise ValueError(
-#                     f"{nofz_fname} must contain redshift and n(z) columns"
-#                 )
-#             nofzs[tomo_name] = make_nofz(tmp[:, 0], tmp[:, 1])
-#         return nofzs
-
-#     def _load_shear_maps(self):
-#         '''
-#         Load Abacus gamma1/gamma2 HEALPix maps into the ``shear_map_dict``
-#         consumed by ``ShearAssigner.assign_shear``.
-#         '''
-#         print("Load Abacus shear maps", flush=True)
-
-#         shear_map_dict = {}
-#         for ishell, redshift_src in enumerate(self.redshift_src_list):
-#             shear_map_dict[f"shell{ishell}"] = {"redshift": redshift_src}
-#             for comp in (1, 2):
-#                 fname = self.shear_map_fmt.format(comp, redshift_src)
-#                 try:
-#                     hdus = fits.open(fname, memmap=True)
-#                 except OSError as err:
-#                     raise ValueError(
-#                         f"{fname} is not a valid FITS file ({err}); "
-#                         "it may be corrupted or incompletely written"
-#                     ) from err
-#                 with hdus:
-#                     if len(hdus) < 2 or not isinstance(
-#                             hdus[1], fits.BinTableHDU):
-#                         raise ValueError(
-#                             f"{fname} must contain a binary table extension"
-#                         )
-#                     header = hdus[1].header
-#                     if header.get("PIXTYPE", "").strip() != "HEALPIX":
-#                         raise ValueError(f"{fname} is not a HEALPix map")
-#                     if header.get("ORDERING", "").strip() != "RING":
-#                         raise ValueError(
-#                             f"{fname} uses {header.get('ORDERING')} "
-#                             "ordering; only RING is supported"
-#                         )
-#                     nside = int(header["NSIDE"])
-#                     map_data = np.asarray(hdus[1].data["T"]).reshape(-1)
-#                 npix = 12 * nside * nside
-#                 if map_data.size != npix:
-#                     raise ValueError(
-#                         f"{fname} has {map_data.size} pixels, expected "
-#                         f"{npix} for NSIDE={nside}"
-#                     )
-#                 shear_map_dict[f"shell{ishell}"][f"gamma{comp}"] = map_data
-
-#         return shear_map_dict
-
-#     def gen_mock_shear(self, save=True):
-#         ''' Generate mock shape catalog pipeline from Abacus shear maps '''
-#         if self.shear_assigner is None:
-#             raise ValueError(
-#                 "AbacusRunner.build_shape_runner() is required; "
-#                 "missing components: shear_assigner"
-#             )
-#         if save and self.shear_ofmt is None:
-#             raise ValueError("shear_ofmt is required when save=True")
-
-#         # >>> =========   1. Load shear maps   =========== <<<
-#         shear_maps_curr = self._load_shear_maps()
-
-#         # >>> =========   2. Generate background positions & assign shear   =========== <<<
-#         shapecone_survey = []
-#         ### Loop of surveys
-#         for isurvey_name, isurvey_label in self.back_survey_labels_dict.items():
-
-#             print(f"\nMaking {isurvey_name}-like shape mock", flush=True)
-
-#             ### Loop of tomographic bins
-#             for itomo_name, itomo_label in self.tomo_labels_dict.items():
-
-#                 shapecone_curr = self.shear_assigner.gen_gal_positions(
-#                     ngal=self.back_ngals_dict[itomo_name],
-#                     tomo_label=itomo_label,
-#                     survey_name=isurvey_name,
-#                     survey_label=isurvey_label,
-#                     method=self.position_method,
-#                     bias=self.bias,
-#                     seed=self.config.seed_pos)
-
-#                 ### Drop sources outside shear-map coverage BEFORE assigning
-#                 ### shear; assign_shear_vals would otherwise drop rows
-#                 ### silently and desynchronize the catalog.
-#                 source_redshifts = np.asarray(shapecone_curr["z_true"])
-#                 shell_redshifts = np.asarray([
-#                     shear_maps_curr[f"shell{index}"]["redshift"]
-#                     for index in range(len(shear_maps_curr))
-#                 ])
-#                 max_redshift = (
-#                     shell_redshifts[-1]
-#                     + shell_redshifts[-1]
-#                     - shell_redshifts[-2]
-#                 )
-#                 zcover = (
-#                     np.isfinite(source_redshifts)
-#                     & (source_redshifts >= 0)
-#                     & (source_redshifts < max_redshift)
-#                 )
-#                 ndropped = int((~zcover).sum())
-#                 if ndropped:
-#                     print(
-#                         f"Tomo {itomo_label}: drop {ndropped} sources "
-#                         f"outside shear-map coverage [0, {max_redshift})",
-#                         flush=True,
-#                     )
-#                 shapecone_curr = shapecone_curr[zcover]
-#                 if len(shapecone_curr) == 0:
-#                     raise ValueError(
-#                         "all sources are outside shear-map coverage "
-#                         f"[0, {max_redshift})"
-#                     )
-
-#                 shapecone_curr = self.shear_assigner.assign_shear(
-#                     shapecone_curr, shear_maps_curr)
-#                 ### FIXME: Support assigning weights by weight map in the future
-#                 shapecone_curr = self.shear_assigner.assign_weights(
-#                     shapecone_curr, weight_type='unity')
-
-#                 print(f"Tomo {itomo_label}: {len(shapecone_curr)}", flush=True)
-
-#                 shapecone_survey.append(shapecone_curr)
-
-#         shapecone_survey = np.concatenate(shapecone_survey)
-
-#         # >>> =========   3. (Optional) Save to file   =========== <<<
-#         if save:
-#             shapecone_survey_tb = Table(shapecone_survey)
-#             shapecone_survey_tb.write(self.shear_ofmt)
-#             del shapecone_survey_tb
-
-#         return shapecone_survey
+    
+# class AbacusRunner(BaseRunner):

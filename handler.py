@@ -462,7 +462,7 @@ class SurveyGenerator:
 
         return galcone_output
 
-    def apply_rotation(self, galcone, rot_degrees, inv=False, icoord='radec'):
+    def rotate_catalog(self, galcone, rot_degrees, inv=False, icoord='radec'):
 
         if icoord != 'vec' and icoord != 'radec':
             raise ValueError("icoord should be either 'vec' or 'radec'!")
@@ -523,6 +523,14 @@ class SurveyGenerator:
                                     nofz_method=self.config.nofz_method, norm=False, add_rsd=self.config.rsd_lightcone)
         
         galcone_curr['survey'] = survey_label
+
+        return galcone_curr
+    
+    def match_external_healpix(self, galcone, external_map):
+        nside = hp.npix2nside(len(external_map))
+        pix = hp.ang2pix(nside, theta=galcone['ra'], phi=galcone['dec'], lonlat=True)
+        survive = (external_map[pix] > 0)
+        galcone_curr = galcone[survive]
 
         return galcone_curr
     
@@ -596,22 +604,7 @@ class ShearAssigner:
     def gen_gal_positions(self, ngal:float, survey_name:str, tomo_label:int, survey_label:int,
                           zmax:float=None, seed_Phz:int=None,
                           method:str="random", massmap:np.ndarray=None, bias:float=1.0, seed:int=None):
-        '''
-        Generate background galaxy angular positions.
-
-        Parameters
-        ----------
-        method: str
-            "random": uniformly sample positions inside the survey mask
-            (original behavior). "density": Poisson-sample positions from
-            the mass maps, i.e. source clustering.
-        bias: float
-            Linear galaxy bias used by method="density"; the expected
-            number of galaxies per cell scales as (1 + bias * delta).
-        seed: int
-            RNG seed shared by the Poisson cell counts and the uniform
-            in-cell placement (and the in-shell redshift draws).
-        '''
+        
         if method not in ("random", "density"):
             raise ValueError(f"unsupported position sampling method: {method}")
 
@@ -696,3 +689,30 @@ class ShearAssigner:
         pix_new = hp.vec2pix(nside=nside, x=new_vec[:,0], y=new_vec[:,1], z=new_vec[:,2])
         
         return pix_new
+    
+    def rotate_catalog(self, galcone, rot_degrees, inv=False, icoord='radec'):
+
+        if icoord != 'vec' and icoord != 'radec':
+            raise ValueError("icoord should be either 'vec' or 'radec'!")
+
+        r = R.from_euler('zyx', rot_degrees, degrees=True)
+        if inv:
+            r = r.inv()
+        
+        if icoord == 'vec':
+            galcone_rot = r.apply(galcone)
+        if icoord == 'radec':
+            galcone_rot = galcone.copy()
+            galcone_rot['ra'] , galcone_rot['dec'] = hp.rotator.rotateDirection(
+                rotmat=r.as_matrix(),
+                theta=galcone['ra'],
+                phi=galcone['dec'],
+                lonlat=True
+            )
+            galcone_rot['ra'] = np.where(
+                galcone_rot['ra'] < 0,
+                galcone_rot['ra'] + 360,
+                galcone_rot['ra']
+            )
+
+        return galcone_rot
