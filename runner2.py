@@ -15,6 +15,7 @@ class BaseRunner:
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
             fore_survey_labels_dict=None, 
             external_map=None,
+            rot_angle_lists=None,
             ### used by generating backgrounds
             back_mask_fnames_dict=None, back_nofz_fnames_dict=None, 
             back_survey_labels_dict=None, back_ngals_dict=None, 
@@ -27,6 +28,7 @@ class BaseRunner:
         self.fore_nofz_fnames_dict = fore_nofz_fnames_dict
         self.fore_survey_labels_dict = fore_survey_labels_dict
         self.external_map = external_map
+        self.rot_angle_lists = np.atleast_2d(rot_angle_lists) if rot_angle_lists is not None else rot_angle_lists
         self.back_mask_fnames_dict = back_mask_fnames_dict
         self.back_nofz_fnames_dict = back_nofz_fnames_dict
         self.back_survey_labels_dict = back_survey_labels_dict
@@ -50,13 +52,14 @@ class BaseRunner:
     def build_gal_runner(
             cls, config=None,
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
-            fore_survey_labels_dict=None, external_map=None):
+            fore_survey_labels_dict=None, external_map=None, rot_angle_lists=None):
         return cls(
             config=config,
             fore_mask_fnames_dict=fore_mask_fnames_dict,
             fore_nofz_fnames_dict=fore_nofz_fnames_dict,
             fore_survey_labels_dict=fore_survey_labels_dict,
             external_map=external_map,
+            rot_angle_lists=rot_angle_lists,
             runner_type="gal",
         )
 
@@ -64,13 +67,14 @@ class BaseRunner:
     def build_void_runner(
             cls, config=None,
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
-            fore_survey_labels_dict=None, external_map=None):
+            fore_survey_labels_dict=None, external_map=None, rot_angle_lists=None):
         return cls(
             config=config,
             fore_mask_fnames_dict=fore_mask_fnames_dict,
             fore_nofz_fnames_dict=fore_nofz_fnames_dict,
             fore_survey_labels_dict=fore_survey_labels_dict,
             external_map=external_map,
+            rot_angle_lists=rot_angle_lists,
             runner_type="void",
         )
 
@@ -79,7 +83,8 @@ class BaseRunner:
             cls, config=None,
             back_mask_fnames_dict=None, back_nofz_fnames_dict=None,
             back_survey_labels_dict=None, back_ngals_dict=None,
-            tomo_labels_dict=None):
+            tomo_labels_dict=None,
+            rot_angle_lists=None,):
         return cls(
             config=config,
             back_mask_fnames_dict=back_mask_fnames_dict,
@@ -87,6 +92,7 @@ class BaseRunner:
             back_survey_labels_dict=back_survey_labels_dict,
             back_ngals_dict=back_ngals_dict,
             tomo_labels_dict=tomo_labels_dict,
+            rot_angle_lists=rot_angle_lists,
             runner_type="shape",
         )
     
@@ -94,7 +100,7 @@ class BaseRunner:
     def build_gal_shape_runner(
             cls, config=None,
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
-            fore_survey_labels_dict=None, external_map=None,
+            fore_survey_labels_dict=None, external_map=None, rot_angle_lists=None,
             back_mask_fnames_dict=None, back_nofz_fnames_dict=None,
             back_survey_labels_dict=None, back_ngals_dict=None,
             tomo_labels_dict=None):
@@ -103,20 +109,22 @@ class BaseRunner:
             fore_mask_fnames_dict=fore_mask_fnames_dict,
             fore_nofz_fnames_dict=fore_nofz_fnames_dict,
             fore_survey_labels_dict=fore_survey_labels_dict,
-            external_map=external_map,
+            external_map=external_map, 
+            rot_angle_lists=rot_angle_lists,
             back_mask_fnames_dict=back_mask_fnames_dict,
             back_nofz_fnames_dict=back_nofz_fnames_dict,
             back_survey_labels_dict=back_survey_labels_dict,
             back_ngals_dict=back_ngals_dict,
             tomo_labels_dict=tomo_labels_dict,
-            runner_type=["gal", "void", "shape"],
+            runner_type=["gal", "shape"],
         )
 
     @classmethod
     def build_gal_void_shape_runner(
             cls, config=None,
             fore_mask_fnames_dict=None, fore_nofz_fnames_dict=None,
-            fore_survey_labels_dict=None, external_map=None,
+            fore_survey_labels_dict=None, 
+            external_map=None, rot_angle_lists=None,
             back_mask_fnames_dict=None, back_nofz_fnames_dict=None,
             back_survey_labels_dict=None, back_ngals_dict=None,
             tomo_labels_dict=None):
@@ -126,6 +134,7 @@ class BaseRunner:
             fore_nofz_fnames_dict=fore_nofz_fnames_dict,
             fore_survey_labels_dict=fore_survey_labels_dict,
             external_map=external_map,
+            rot_angle_lists=rot_angle_lists,
             back_mask_fnames_dict=back_mask_fnames_dict,
             back_nofz_fnames_dict=back_nofz_fnames_dict,
             back_survey_labels_dict=back_survey_labels_dict,
@@ -174,16 +183,13 @@ class BaseRunner:
             if itype == "gal":
                 self._initialize_hod_components()
                 self._initialize_survey_generator()
-                self.rot_angle_lists = None
                 
             if itype == "void":
                 self._initialize_survey_generator()
                 self._initialize_void_finder()
-                self.rot_angle_list = None
                 
             if itype == "shape":
                 self._initialize_shear_assigner()
-                self.rot_angle_lists = None
             
         return
     
@@ -364,8 +370,10 @@ class BaseRunner:
         if key == None:
             key = "TABLE"
         
-        hdu = fits.open(fname)
-        return hdu[f"{key}{idx}"].data
+        with fits.open(fname) as hdu:
+            content = hdu[f"{key}{idx}"].data
+
+        return content
     
     def _save_fits_multi_array(self, fname, array_list, key=None):
         if key == None:
@@ -433,8 +441,7 @@ class BaseRunner:
         
         return hod_params_alive
 
-    def gen_mock_gal(self, cosmo:ccl.Cosmology, hod_halocat, indx, ihod_param:np.ndarray, 
-                     irot_ang=None, return_box=False, mask_tbm=None):
+    def gen_mock_gal(self, cosmo:ccl.Cosmology, hod_halocat, indx, ihod_param:np.ndarray, irot_ang=None, return_box=False, mask_tbm=None):
         ''' Generate mock catalog pipeline '''
         # >>> =========   1. Input a hod_halocat   =========== <<<
         
@@ -483,6 +490,9 @@ class BaseRunner:
 
         if mask_tbm is not None:
             galcone_survey = self.survey_generator.match_external_healpix(galcone_survey, external_map=mask_tbm)
+
+        if irot_ang is not None:
+            galcone_survey = self.survey_generator.rotate_catalog(galcone_survey, rot_degrees=irot_ang, inv=False)
         
         if return_box:
             return np.c_[gal_pos, gal_vel, gal_type, host_halo_mvir], galcone_survey
@@ -542,12 +552,15 @@ class BaseRunner:
 
             if mask_tbm is not None:
                 galcone_survey = self.survey_generator.match_external_healpix(galcone_survey, external_map=mask_tbm)
-            
+
+            if irot_ang is not None:
+                galcone_survey = self.survey_generator.rotate_catalog(galcone_survey, rot_degrees=irot_ang, inv=False)
+
             galcone_survey_tot.append(galcone_survey)
 
         return galcone_survey_tot
 
-    def gen_mock_void(self, cosmo:ccl.Cosmology, galcone_survey, dive_input, dive_output, mask_tbm=None):
+    def gen_mock_void(self, cosmo:ccl.Cosmology, galcone_survey, dive_input, dive_output, irot_ang=None, mask_tbm=None):
         ''' Generate mock void pipeline '''
 
         # >>> =========   1. Find void and apply geometry   =========== <<<
@@ -568,6 +581,8 @@ class BaseRunner:
             zcut = (voidcone_curr['z'] >= self.config.zmin_lightcone) & (voidcone_curr['z'] <= self.config.zmax_lightcone)
 
             voidcone_curr = voidcone_curr[zcut]
+            if irot_ang is not None:
+                voidcone_curr = self.survey_generator.rotate_catalog(voidcone_curr, rot_degrees=irot_ang, inv=True)
             gen_func = self._pick_gen_mock_func(isurvey_name)
             voidcone_curr = gen_func(voidcone_curr, isurvey_name, isurvey_label, make_nz=False)
             
@@ -577,6 +592,9 @@ class BaseRunner:
 
         if mask_tbm is not None:
             voidcone_survey = self.survey_generator.match_external_healpix(voidcone_survey, external_map=mask_tbm)
+
+        if irot_ang is not None:
+            voidcone_survey = self.survey_generator.rotate_catalog(voidcone_survey, rot_degrees=irot_ang, inv=False)
 
         return voidcone_survey
     
@@ -646,9 +664,9 @@ class BaseRunner:
                 shapecone_curr = self.shear_assigner.assign_shear(shapecone_curr, shear_maps_curr, seed_SN=seed_SN)
                 ### FIXME: Support assigning weights by weight map in the future
                 shapecone_curr = self.shear_assigner.assign_weights(shapecone_curr, weight_type='unity')
-                if irot_ang is not None:
-                    ### Apply inverse rotation so that the outputs lies in the same regions as original one
-                    shapecone_curr = self.shear_assigner.rotate_catalog(shapecone_curr, rot_degrees=irot_ang, inv=True)
+                # if irot_ang is not None:
+                #     ### Apply inverse rotation so that the outputs lies in the same regions as original one
+                #     shapecone_curr = self.shear_assigner.rotate_catalog(shapecone_curr, rot_degrees=irot_ang, inv=True)
 
                 print(f"Tomo {itomo_label}: {len(shapecone_curr)}", flush=True)
 
@@ -682,13 +700,14 @@ class BaseRunner:
 
         if irot is not None:
             irot_ang = self.get_rot_angles(irot)
-            
+            gfname = self.gfmt.format(icosmo, irlz, ihod, irot)
         else:
             irot_ang = None
+            gfname = self.gfmt.format(icosmo, irlz, ihod)
 
-        galcone = self.gen_mock_gal(cosmo, hod_halocat, indx, ihod_param, irot_ang=irot_ang, return_box=False)
+        galcone = self.gen_mock_gal(cosmo, hod_halocat, indx, ihod_param, irot_ang=irot_ang, return_box=False, mask_tbm=self.external_map)
 
-        self._save_fits(self.gfmt.format(icosmo, irlz, ihod, irot), galcone)
+        self._save_fits(gfname, galcone)
 
     def pipe_run_gen_mock_galaxy_allrots(self, icosmo, irlz, ihod):
 
@@ -697,22 +716,19 @@ class BaseRunner:
         indx = self._get_hod_seed_offset(icosmo, irlz, ihod)
         ihod_param = self.get_hod_params(icosmo, ihod)
 
-        rot_angle_lists = self._read_ascii(self.rot_angle_fname)
-
-        galcone = self.gen_mock_gal_allrots(cosmo, hod_halocat, indx, ihod_param, rot_ang_list=rot_angle_lists, mask_tbm=self.external_map)
+        galcone = self.gen_mock_gal_allrots(cosmo, hod_halocat, indx, ihod_param, rot_ang_list=self.rot_angle_lists, mask_tbm=self.external_map)
 
         self._save_fits_multi_array(self.gfmt.format(icosmo, irlz, ihod), galcone, key='ROT')
-
-        # for irot, igalcone in enumerate(galcone):
-        #     self._save_fits(self.gfmt.format(icosmo, irlz, ihod, irot), igalcone)
     
     def pipe_run_gen_mock_void(self, icosmo, irlz, ihod, irot=None, rank=0):
         if irot is not None:
             gfname = self.gfmt.format(icosmo, irlz, ihod, irot)
             vfname = self.vfmt.format(icosmo, irlz, ihod, irot)
+            irot_ang = self.get_rot_angles(irot)
         else:
             gfname = self.gfmt.format(icosmo, irlz, ihod)
             vfname = self.vfmt.format(icosmo, irlz, ihod)
+            irot_ang = None
 
         cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
         galcone = self._read_fits(gfname)
@@ -720,23 +736,151 @@ class BaseRunner:
         voidcone = self.gen_mock_void(cosmo, galcone, 
                                       self.dive_input_fmt.format(rank),
                                       self.dive_output_fmt.format(rank),
+                                      irot_ang=irot_ang,
                                       mask_tbm=self.external_map)
         
         self._save_fits(vfname, voidcone)
+
+    def _external_map_select(self, cat, irot_ang=None):
+        ''' Boolean selection of the rows of `cat` inside self.external_map.
+
+        The external map is defined in the survey frame (as in gen_mock_gal and
+        gen_mock_void), so a rotated catalog is rotated back before the lookup.
+        Only a copy is rotated: selected rows keep their original coordinates.
+        '''
+        cat_frame = cat
+        if irot_ang is not None:
+            cat_frame = self.survey_generator.rotate_catalog(cat, rot_degrees=irot_ang, inv=True)
+        nside = hp.npix2nside(len(self.external_map))
+        pix = hp.ang2pix(nside, cat_frame['ra'], cat_frame['dec'], lonlat=True)
+        return self.external_map[pix] > 0
+
+    def pipe_run_gen_mock_gal_void(self, icosmo, irlz, ihod, irot=None, rank=0):
+        '''
+        Generate a galaxy mock and find its voids in one pass.
+
+        1. Populate galaxies, build the lightcone, and apply survey geometry
+           and n(z), WITHOUT the external mask (the "full" sample).
+        2. Find voids on the full sample, so void finding does not see the
+           edges of the external mask. Keep voids whose centres are inside
+           the survey geometry and the external mask.
+        3. Cut the galaxies to the external mask.
+
+        Only the external-mask-matched catalogs are saved: galaxies to
+        self.gfmt and voids to self.vfmt. If self.external_map is None,
+        nothing is cut. With irot, the external mask is applied in the
+        survey frame, as in gen_mock_gal / gen_mock_void.
+
+        Needs a runner initialized with both the "gal" and "void"
+        components, e.g. runner_type=["gal", "void"].
+        '''
+        if self.hod_populator is None or self.survey_generator is None or self.void_finder is None:
+            raise RuntimeError(
+                'pipe_run_gen_mock_gal_void needs a runner built with runner_type containing "gal" and "void"'
+            )
+
+        cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
+        hod_halocat = self.load_hod_halocat(icosmo, irlz, cosmo=cosmo, ofmt='hod')
+        indx = self._get_hod_seed_offset(icosmo, irlz, ihod)
+        ihod_param = self.get_hod_params(icosmo, ihod)
+
+        if irot is not None:
+            irot_ang = self.get_rot_angles(irot)
+            gfname = self.gfmt.format(icosmo, irlz, ihod, irot)
+            vfname = self.vfmt.format(icosmo, irlz, ihod, irot)
+        else:
+            irot_ang = None
+            gfname = self.gfmt.format(icosmo, irlz, ihod)
+            vfname = self.vfmt.format(icosmo, irlz, ihod)
+
+        # >>> =========   1. Full galaxy sample: survey geometry + n(z), no external mask   =========== <<<
+        galcone_full = self.gen_mock_gal(cosmo, hod_halocat, indx, ihod_param,
+                                         irot_ang=irot_ang, return_box=False, mask_tbm=None)
+
+        # >>> =========   2. Voids from the full sample, matched to the external mask   =========== <<<
+        voidcone = self.gen_mock_void(cosmo, galcone_full,
+                                      self.dive_input_fmt.format(rank),
+                                      self.dive_output_fmt.format(rank),
+                                      irot_ang=irot_ang,
+                                      mask_tbm=self.external_map)
+
+        # >>> =========   3. Galaxies matched to the external mask   =========== <<<
+        if self.external_map is not None:
+            galcone = galcone_full[self._external_map_select(galcone_full, irot_ang)]
+        else:
+            galcone = galcone_full
+
+        self._save_fits(gfname, galcone)
+        self._save_fits(vfname, voidcone)
+
+    def pipe_run_gen_mock_gal_void_allrots(self, icosmo, irlz, ihod, rank=0):
+        '''
+        All-rotation version of pipe_run_gen_mock_gal_void.
+
+        The halo catalog, HOD population and full-sky lightcone are built
+        once and shared by every rotation, as in gen_mock_gal_allrots. Only
+        the rotation-dependent steps run for each angle in
+        self.rot_angle_lists: survey geometry + n(z), void finding on the
+        full sample, and the external-mask cut.
+
+        Saves multi-extension FITS (ROT0, ROT1, ...) to self.gfmt and
+        self.vfmt formatted with (icosmo, irlz, ihod), like the other
+        *_allrots methods.
+        '''
+        if self.hod_populator is None or self.survey_generator is None or self.void_finder is None:
+            raise RuntimeError(
+                'pipe_run_gen_mock_gal_void_allrots needs a runner built with runner_type containing "gal" and "void"'
+            )
+        if self.rot_angle_lists is None:
+            raise ValueError("pipe_run_gen_mock_gal_void_allrots needs rot_angle_lists")
+
+        cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
+        hod_halocat = self.load_hod_halocat(icosmo, irlz, cosmo=cosmo, ofmt='hod')
+        indx = self._get_hod_seed_offset(icosmo, irlz, ihod)
+        ihod_param = self.get_hod_params(icosmo, ihod)
+
+        # >>> =========   1. Full galaxy samples for all rotations (shared population & lightcone)   =========== <<<
+        galcone_full_list = self.gen_mock_gal_allrots(cosmo, hod_halocat, indx, ihod_param,
+                                                      rot_ang_list=self.rot_angle_lists, mask_tbm=None)
+        del hod_halocat
+
+        # >>> =========   2-3. Per rotation: voids from the full sample; both cut to the external mask   =========== <<<
+        galcone_tot, voidcone_tot = [], []
+        for irot, irot_ang in enumerate(self.rot_angle_lists):
+            print(f"Finding voids for rot{irot}", flush=True)
+            galcone_full = galcone_full_list[irot]
+
+            voidcone = self.gen_mock_void(cosmo, galcone_full,
+                                          self.dive_input_fmt.format(rank),
+                                          self.dive_output_fmt.format(rank),
+                                          irot_ang=irot_ang,
+                                          mask_tbm=self.external_map)
+
+            if self.external_map is not None:
+                galcone = galcone_full[self._external_map_select(galcone_full, irot_ang)]
+            else:
+                galcone = galcone_full
+
+            galcone_full_list[irot] = None  # release the full sample once used
+            galcone_tot.append(galcone)
+            voidcone_tot.append(voidcone)
+
+        self._save_fits_multi_array(self.gfmt.format(icosmo, irlz, ihod), galcone_tot, key='ROT')
+        self._save_fits_multi_array(self.vfmt.format(icosmo, irlz, ihod), voidcone_tot, key='ROT')
 
     def pipe_run_gen_mock_void_allrots(self, icosmo, irlz, ihod, rank=0):
         gfname = self.gfmt.format(icosmo, irlz, ihod)
         vfname = self.vfmt.format(icosmo, irlz, ihod)
 
         cosmo = self.get_cosmo_instance(icosmo, irlz, otype='ccl')
-        rot_angle_lists = self._read_ascii(self.rot_angle_fname)
 
         voidcone_tot = []
-        for irot in range(len(rot_angle_lists)):
+        for irot in range(len(self.rot_angle_lists)):
             galcone = self._read_fits_multi_array(gfname, key="ROT", idx=irot)
             voidcone = self.gen_mock_void(cosmo, galcone, 
                                         self.dive_input_fmt.format(rank),
                                         self.dive_output_fmt.format(rank),
+                                        irot_ang=self.rot_angle_lists[irot],
                                         mask_tbm=self.external_map)
             voidcone_tot.append(voidcone)
         
@@ -754,12 +898,14 @@ class BaseRunner:
 
         if irot is not None:
             irot_ang = self.get_rot_angles(irot)
+            spfname = self.spfmt.format(icosmo, irlz, irot)
         else:
             irot_ang = None
+            spfname = self.spfmt.format(icosmo, irlz)
 
         shapecone = self.gen_mock_shape(shear_maps_curr, seed_Phz_off, seed_SN_off, irot_ang)
 
-        self._save_fits(self.spfmt.format(icosmo, irlz, irot), shapecone)
+        self._save_fits(spfname, shapecone)
 
     def pipe_run_gen_mock_shape_allrots(self, icosmo, irlz):
         seed_off = self._get_shape_seed(icosmo, irlz)
@@ -768,10 +914,8 @@ class BaseRunner:
 
         shear_maps_curr = self.load_shear_maps(icosmo, irlz)
 
-        rot_angle_lists = self._read_ascii(self.rot_angle_fname)
-
         shapecone_tot = []
-        for irot_ang in rot_angle_lists:
+        for irot_ang in self.rot_angle_lists:
             shapecone = self.gen_mock_shape(shear_maps_curr, seed_Phz_off, seed_SN_off, irot_ang)
             shapecone_tot.append(shapecone)
 
@@ -784,7 +928,7 @@ class CosmoGridRunner(BaseRunner):
     def set_file_fmts(self, 
                       sim_fmt=None, halo_fmt=None, lb_z_file=None,
                       CH_param_fname=None,
-                      rot_angle_fname=None,
+                    #   rot_angle_fname=None,
                       gfmt=None, vfmt=None,
                       dive_input_fmt='tmp_input_rank{}.tmp',
                       dive_output_fmt='tmp_output_rank{}.tmp',
@@ -796,7 +940,7 @@ class CosmoGridRunner(BaseRunner):
         self.halo_fmt = halo_fmt
         self.lb_z_file = lb_z_file
         self.CH_param_fname = CH_param_fname # cosmology-hod parameters file
-        self.rot_angle_fname = rot_angle_fname
+        # self.rot_angle_fname = rot_angle_fname
         self.gfmt = gfmt
         self.vfmt = vfmt
         self.dive_input_fmt = dive_input_fmt
@@ -841,10 +985,10 @@ class CosmoGridRunner(BaseRunner):
         return self.hod_params_alive[f'cosmo_{icosmo:06d}'][f'HOD{ihod}']
     
     def get_rot_angles(self, irot):
-        if self.rot_angle_lists is not None:
-            pass
-        else:
-            self.rot_angle_lists = self._read_ascii(self.rot_angle_fname)
+        # if self.rot_angle_lists is not None:
+        #     pass
+        # else:
+        #     self.rot_angle_lists = self._read_ascii(self.rot_angle_fname)
 
         self.rot_angle_lists = np.atleast_2d(self.rot_angle_lists)
 
@@ -935,7 +1079,7 @@ class FastPMRunner(BaseRunner):
     def set_file_fmts(self, 
                       cosmo_file=None, halo_fmt=None,
                       CH_param_fname=None,
-                      rot_angle_fname=None,
+                    #   rot_angle_fname=None,
                       gfmt=None, vfmt=None,
                       dive_input_fmt='tmp_input_rank{}.tmp',
                       dive_output_fmt='tmp_output_rank{}.tmp',
@@ -945,7 +1089,7 @@ class FastPMRunner(BaseRunner):
         self.cosmo_file = cosmo_file
         self.halo_fmt = halo_fmt
         self.CH_param_fname = CH_param_fname # cosmology-hod parameters file
-        self.rot_angle_fname = rot_angle_fname
+        # self.rot_angle_fname = rot_angle_fname
         self.gfmt = gfmt
         self.vfmt = vfmt
         self.dive_input_fmt = dive_input_fmt
@@ -1005,10 +1149,10 @@ class FastPMRunner(BaseRunner):
         return self.hod_params_alive[f'cosmo_{icosmo:06d}'][f'HOD{ihod}']
     
     def get_rot_angles(self, irot):
-        if self.rot_angle_lists is not None:
-            pass
-        else:
-            self.rot_angle_lists = self._read_ascii(self.rot_angle_fname)
+        # if self.rot_angle_lists is not None:
+        #     pass
+        # else:
+        #     self.rot_angle_lists = self._read_ascii(self.rot_angle_fname)
 
         self.rot_angle_lists = np.atleast_2d(self.rot_angle_lists)
 
