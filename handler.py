@@ -76,6 +76,7 @@ class PipeConfig:
     nrlzs_noise: int = 1 # number of realizations of noisy maps per pure signal
 
     dive_exec_path:str = "/home/suchen/applications/DIVE/DIVE"
+    rsd_void: bool = True
 
 class CatalogLoader:
     def __init__(self, config:PipeConfig):
@@ -540,7 +541,7 @@ class VoidFinder:
 
     def galcone_to_voidcone(self, galcone, cosmo_ccl, survey:int, dive_input:str, dive_output:str):
 
-        if self.config.rsd_lightcone:
+        if self.config.rsd_void:
             print("Find voids in redshift space.", flush=True)
             galpos_cart = Sph2Cart(cosmo_ccl, ra=galcone['ra'], dec=galcone['dec'], z=galcone['zrsd']) 
         else:
